@@ -1,0 +1,19 @@
+@echo off
+setlocal
+pushd "%~dp0" || exit /b 1
+set "CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" set "CSC=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+if not exist "%CSC%" (
+ echo Missing .NET Framework compiler.
+ popd
+ exit /b 1
+)
+"%CSC%" /nologo /codepage:65001 /optimize+ /target:winexe /platform:anycpu /out:WuwaChest.exe /reference:System.Drawing.dll /reference:System.Windows.Forms.dll Program.cs ChestVision.cs TappoWindow.cs Watcher.cs
+if errorlevel 1 (
+ echo Build failed. Close WuwaChest before rebuilding.
+ popd
+ exit /b 1
+)
+echo WuwaChest.exe is ready.
+popd
+exit /b 0
