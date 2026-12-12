@@ -1,0 +1,11 @@
+# Local build output
+*.exe
+*.pdb
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Local logs and diagnostics
+*.log
