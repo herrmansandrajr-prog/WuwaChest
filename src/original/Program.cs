@@ -22,6 +22,7 @@ namespace WuwaChest
         TappoWindow.VisualMode hidden;
         bool restoreFailed;
         readonly StartupShortcut startup;
+        readonly SessionPanel stats;
         readonly ListBox history = new ListBox();
         Label state,desc,stamp;
         Button pause,check;
@@ -67,9 +68,9 @@ namespace WuwaChest
             SuspendLayout();
             AutoScaleMode=AutoScaleMode.Dpi;
             AutoScaleDimensions=new SizeF(96,96);
-            Text="Wuwa Tappo  ·  自动领箱（持续隐藏版）"; Icon=ChestIcon();
+            Text="Wuwa Tappo  ·  自动领箱（隐藏统计版）"; Icon=ChestIcon();
             StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedSingle;
-            BackColor=Color.White; ClientSize=new Size(450,426); MaximizeBox=false;
+            BackColor=Color.White; ClientSize=new Size(804,426); MaximizeBox=false;
             Font=new Font("Microsoft YaHei UI",14,GraphicsUnit.Pixel);
             if(fromLogin) { ShowInTaskbar=false; WindowState=FormWindowState.Minimized; }
             bool elevated=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -105,6 +106,8 @@ namespace WuwaChest
             pause=Btn("暂停",23,115,true,delegate{Toggle();});
             check=Btn("立即检测",150,126,false,delegate{Schedule(0);});
             Btn("收起到托盘",288,138,false,delegate{Hide();});
+            stats=new SessionPanel(this,HiddenSession.LastFile);
+            stats.NativeChanged+=NativeChanged;
             tray.Icon=Icon; tray.Text="Wuwa Tappo · 自动领箱";
             var menu=new ContextMenuStrip();
             menu.Items.Add("显示窗口",null,delegate {Restore();});
@@ -117,6 +120,7 @@ namespace WuwaChest
             Shown+=delegate {
                 if(fromLogin) Hide();
                 Record(fromLogin ? "已随 Windows 登录启动，正在托盘运行。" : "已启动。只识别自己的宝箱，不增加键鼠计数。");
+                stats.Start();
                 if(!TappoWindow.VisualMode.Recover())RestoreWarning();
                 else Schedule(0);
             };
@@ -175,13 +179,34 @@ namespace WuwaChest
             timer.Stop();
             if(!closing && !paused) {timer.Interval=Math.Max(120,1000*seconds);timer.Start();}
         }
+        void NativeChanged()
+        {
+            if(paused || closing || hidden!=null)return;
+            epoch++;timer.Stop();
+            check.Enabled=hidePet.Enabled=!working && !stats.NativeHidden;
+            if(stats.NativeHidden)
+            {
+                state.Text="桌宠已隐藏，仅统计";
+                desc.Text="检测到桌宠自带隐藏。按 F9 或用桌宠托盘恢复显示后，助手会继续检测宝箱。";
+                tray.Text="Wuwa Tappo · 已隐藏，仅统计";
+                Record("开始统计。桌宠自带隐藏期间暂停自动领取。");
+            }
+            else
+            {
+                if(!working)watcher.ResetView();
+                state.Text="隐藏统计已结束";
+                desc.Text="右侧保留本次结果，下一次隐藏时自动重置。";
+                Record(state.Text);Schedule(0);
+            }
+        }
         void StartHidden()
         {
-            if(paused || working || closing)return;
+            if(paused || working || closing || stats.NativeHidden)return;
             timer.Stop(); epoch++; watcher.ResetView();
             try
             {
                 hidden=TappoWindow.VisualMode.Start();
+                stats.Begin(false,LocalSample.Read());
                 hidePet.Checked=true; allowMouse.Enabled=false;
                 state.Text="正在验证隐藏模式";
                 desc.Text="正在核对本人计数栏。确认后会保持隐藏，定期检测宝箱。";
@@ -201,8 +226,10 @@ namespace WuwaChest
         {
             if(hidden==null)return;
             var mode=hidden;
+            var last=LocalSample.Read();
             hidden=null; hidePet.Checked=false; allowMouse.Enabled=true;
             restoreFailed=!mode.Restore();
+            stats.Finish(last);
             if(!working)watcher.ResetView();
             Record(restoreFailed ? "桌宠位置恢复失败。请从助手托盘重试。" : "已结束隐藏模式并请求恢复原位置。");
         }
@@ -236,6 +263,7 @@ namespace WuwaChest
         {
             paused=yes; epoch++; timer.Stop();
             if(yes)EndHidden();
+            stats.Pause(yes);
             hidePet.Enabled=!working && !paused;
             pause.Text=pauseItem.Text=paused?"继续":"暂停";
             check.Enabled=!working && !paused;
@@ -253,6 +281,7 @@ namespace WuwaChest
         async void Scan()
         {
             timer.Stop(); if(paused || closing) return;
+            if(stats.NativeHidden)return;
             if(working) {Schedule(1);return;}
             working=true; check.Enabled=false;
             var mode=hidden;
@@ -272,8 +301,8 @@ namespace WuwaChest
             }
             finally { working=false; }
             if(closing || IsDisposed) return;
-            check.Enabled=hidePet.Enabled=!paused;
-            if(ticket!=epoch || report==null) {watcher.ResetView();Schedule(1);return;}
+            check.Enabled=hidePet.Enabled=!paused && !stats.NativeHidden;
+            if(ticket!=epoch || report==null) {watcher.ResetView();if(!stats.NativeHidden)Schedule(1);return;}
             if(checkingBar && mode.HasBar && !report.Stop)
                 Record("已识别本人计数栏，静止时保持隐藏并继续检测。");
             if(report.Log!=null) Record(report.Log);
@@ -290,7 +319,7 @@ namespace WuwaChest
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             closing=true; epoch++; timer.Stop();
-            EndHidden();
+            EndHidden();stats.Pause(true);
             if(restoreFailed && e.CloseReason==CloseReason.UserClosing)
                 MessageBox.Show(this,"未能恢复桌宠位置。待桌宠响应后，请重新打开此版助手以恢复。","Wuwa Tappo");
             tray.Visible=false; tray.Dispose(); timer.Dispose();
