@@ -8,7 +8,7 @@ namespace WuwaChest
     internal static partial class TappoWindow
     {
         // 只观察本人桌宠窗口可见性的变化。不注册热键，不监听用户按了什么。
-        internal static bool? PetVisible()
+        internal static bool? PetVisible(bool? previous=null)
         {
             try
             {
@@ -30,6 +30,8 @@ namespace WuwaChest
                     }
                     return true;
                 },IntPtr.Zero);
+                // 全屏时客户端可能只撤下输入区。画面窗仍在时不能把它当成新的 F9 隐藏。
+                if(render==true && panes==false && OtherFullScreen())return previous;
                 return panes??render;
             }
             catch(Exception){return null;}

@@ -26,8 +26,11 @@ namespace WuwaChest
             const uint MoveOnly=0x0001|0x0004|0x0010|0x0200; // 保持尺寸、层级和焦点
             readonly IntPtr root,pane;
             readonly uint pid;
-            readonly Rectangle parked,desktop;
-            readonly bool split,edge;
+            Rectangle parked,desktop;
+            Point relativeInput;
+            readonly bool split;
+            bool edge;
+            internal enum Condition { Ready, FullScreen, InputOff, Moving, Unavailable, Gone }
             const int Corner=4;
             // 按窗口和取图方式独立保存两格的状态，不能把两个来源的差异当作新宝箱。
             sealed class Source
@@ -92,6 +95,7 @@ namespace WuwaChest
                 split=child!=window && GetAncestor(child,2)==child;
                 desktop=SystemInformation.VirtualScreen;
                 edge=desktop.IntersectsWith(parked);
+                relativeInput=Difference(Bounds(pane),Bounds(root));
             }
 
             static Rectangle Bounds(IntPtr h)
@@ -255,6 +259,80 @@ namespace WuwaChest
                 }
                 return best>=0;
             }
+            static Point Difference(Rectangle box,Rectangle view)
+            {
+                return new Point(box.X-view.X,box.Y-view.Y);
+            }
+            static Rectangle Destination(Rectangle screen,Rectangle view,Rectangle input,bool separate)
+            {
+                Rectangle dest;
+                if(separate && CornerPosition(screen,view,input,out dest))return dest;
+                Rectangle group=Rectangle.Union(view,input);
+                int dx=screen.Right+64-group.Left;
+                if(group.Right+dx>32760)dx=screen.Left-64-group.Right;
+                if(group.Left+dx< -32760 || group.Right+dx>32760)
+                    throw new InvalidOperationException("当前显示器布局不支持隐藏。");
+                dest=view;
+                dest.Offset(dx,0);
+                return dest;
+            }
+            // 只重新定位本次隐藏已标记的同一组窗口。保留最初的恢复坐标，不调起被客户端隐藏的输入窗。
+            bool SameWindows()
+            {
+                if(Pid(root)!=pid || !Marked(root) || !IsTappo(pid) || IsHungAppWindow(root) ||
+                   !IsPetWindowName(root) || Pid(pane)!=pid || !IsPane(pane) || IsHungAppWindow(pane))return false;
+                return split ? GetAncestor(pane,2)==pane && Marked(pane) : GetAncestor(pane,2)==root;
+            }
+            static bool Usable(Rectangle box)
+            {
+                return box.Width>=32 && box.Height>=32 && (long)box.Width*box.Height<=20000000;
+            }
+            void Repark(Rectangle screen,Rectangle view,Rectangle input)
+            {
+                if(screen.Width<32 || screen.Height<32 || !Usable(view) || !Usable(input))return;
+                if(split)
+                {
+                    // 客户端可能只把其中一个窗口拉回屏内。另一个仍在原处时，不能沿用两者现在的距离。
+                    input.Location=new Point(view.Left+relativeInput.X,view.Top+relativeInput.Y);
+                    // 分辨率缩小时旧输入区可能超出画面。先让两窗离屏，等布局重新重叠再允许检测。
+                }
+                Rectangle dest=Destination(screen,view,input,split);
+                if(!SameWindows() || Bounds(root)!=view || SystemInformation.VirtualScreen!=screen)return;
+                if(view.Location!=dest.Location)Move(root,pid,dest.Location);
+                if(split)
+                {
+                    var point=new Point(dest.Left+relativeInput.X,dest.Top+relativeInput.Y);
+                    if(Bounds(pane).Location!=point && SameWindows())Move(pane,pid,point);
+                }
+                parked=dest;desktop=screen;edge=screen.IntersectsWith(dest);
+            }
+            // 主线程按可见性维护位置。取图线程尚未退出时只报告变化，不和它并发修改坐标。
+            internal Condition Inspect(bool fullScreen,bool canMove)
+            {
+                if(Pid(root)!=pid || !Marked(root))return Condition.Gone;
+                if(!SameWindows())return Condition.Unavailable;
+                var screen=SystemInformation.VirtualScreen;
+                var view=Bounds(root);
+                var box=Bounds(pane);
+                bool laidOut=screen==desktop && view==parked &&
+                    (!split || (!screen.IntersectsWith(box) && view.IntersectsWith(box)));
+                if(!laidOut && canMove && !IsIconic(root) && !IsIconic(pane))
+                {
+                    try { Repark(screen,view,box); }
+                    catch(InvalidOperationException) {return Condition.Unavailable;}
+                }
+                if(fullScreen)return Condition.FullScreen;
+                if(!IsWindowVisible(root) || !IsWindowVisible(pane) || IsIconic(root) || IsIconic(pane))
+                    return Condition.InputOff;
+                if(!laidOut || !Valid())return Condition.Moving;
+                if(split && canMove)relativeInput=Difference(box,view);
+                return Condition.Ready;
+            }
+            internal void ResetFrames()
+            {
+                probes.Clear();live=null;advanced=false;HasBar=false;idle.Reset();
+            }
+
             internal static VisualMode Start()
             {
                 if(OtherFullScreen())throw new InvalidOperationException("请先退出其他应用的全屏模式。");
@@ -271,17 +349,7 @@ namespace WuwaChest
                 if(!OnScreen(old) || !OnScreen(oldInput) || (long)old.Width*old.Height>20000000)
                     throw new InvalidOperationException("桌宠位置或大小异常，请将桌宠放回屏幕内。");
                 // 两个独立顶层窗口平移相同距离，子窗口则随父窗移动。
-                Rectangle dest;
-                if(input==window || GetAncestor(input,2)!=input || !CornerPosition(desktop,old,oldInput,out dest))
-                {
-                    Rectangle group=Rectangle.Union(old,oldInput);
-                    int dx=desktop.Right+64-group.Left;
-                    if(group.Right+dx>32760)dx=desktop.Left-64-group.Right;
-                    if(group.Left+dx< -32760 || group.Right+dx>32760)
-                        throw new InvalidOperationException("当前显示器布局不支持隐藏。");
-                    dest=old;
-                    dest.Offset(dx,0);
-                }
+                var dest=Destination(desktop,old,oldInput,input!=window && GetAncestor(input,2)==input);
                 var mode=new VisualMode(window,input,dest);
                 if(mode.pid!=id)throw new InvalidOperationException("桌宠已重新启动，请重试。");
                 Remember(window,id,old);
@@ -322,6 +390,7 @@ namespace WuwaChest
             void Check(Func<bool> stop)
             {
                 if(stop())throw new OperationCanceledException();
+                if(OtherFullScreen())throw new OperationCanceledException("全屏切换，暂缓读取。");
                 if(!Valid())throw new InvalidOperationException("桌宠已移动、隐藏或退出，已停止后台检测。");
             }
 

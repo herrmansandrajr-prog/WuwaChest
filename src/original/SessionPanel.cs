@@ -155,7 +155,8 @@ namespace WuwaChest
             try
             {
                 bool check=session==null || !session.Active || session.Native;
-                bool? visible=check ? await Task.Run(()=>TappoWindow.PetVisible()) : null;
+                bool? before=lastVisible;
+                bool? visible=check ? await Task.Run(()=>TappoWindow.PetVisible(before)) : null;
                 if(ticket!=epoch || paused || IsDisposed)return;
                 if(check)
                 {

@@ -86,7 +86,10 @@ namespace WuwaChest
         }
         static bool IsPetRoot(IntPtr h)
         {
-            if(h==IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+            return h!=IntPtr.Zero && IsWindowVisible(h) && !IsIconic(h) && IsPetWindowName(h);
+        }
+        static bool IsPetWindowName(IntPtr h)
+        {
             if(IsPane(h)) return true;
             var s=new StringBuilder(180);
             GetWindowText(h,s,s.Capacity);
