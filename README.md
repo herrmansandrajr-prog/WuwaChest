@@ -8,7 +8,7 @@
 
 | 版本 | Windows 下载 | 源码与说明 |
 | --- | --- | --- |
-| 双宝箱版 2.0（推荐） | [WuwaChest-Dual.zip](https://github.com/herrmansandrajr-prog/WuwaChest/raw/refs/heads/main/downloads/WuwaChest-Dual.zip) | [查看源码](src/dual/) · [使用说明](src/dual/使用说明.txt) |
+| 双宝箱版 2.0 | [WuwaChest-Dual.zip](https://github.com/herrmansandrajr-prog/WuwaChest/raw/refs/heads/main/downloads/WuwaChest-Dual.zip) | [查看源码](src/dual/) · [使用说明](src/dual/使用说明.txt) |
 | 原版（游戏模式兼容版） | [WuwaChest.zip](https://github.com/herrmansandrajr-prog/WuwaChest/raw/refs/heads/main/downloads/WuwaChest.zip) | [查看源码](src/original/) · [使用说明](src/original/使用说明.txt) |
 
 每个 ZIP 都包含 `WuwaChest.exe`、对应的 C# 源文件、`Build.cmd` 和中文说明。两个版本的程序同名，请分别解压到不同目录。可用 [SHA-256 校验值](downloads/SHA256SUMS.txt) 核对下载文件。
