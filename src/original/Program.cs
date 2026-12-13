@@ -67,7 +67,7 @@ namespace WuwaChest
             SuspendLayout();
             AutoScaleMode=AutoScaleMode.Dpi;
             AutoScaleDimensions=new SizeF(96,96);
-            Text="Wuwa Tappo  ·  自动领箱（边角兼容版）"; Icon=ChestIcon();
+            Text="Wuwa Tappo  ·  自动领箱（持续隐藏版）"; Icon=ChestIcon();
             StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedSingle;
             BackColor=Color.White; ClientSize=new Size(450,426); MaximizeBox=false;
             Font=new Font("Microsoft YaHei UI",14,GraphicsUnit.Pixel);
@@ -184,7 +184,7 @@ namespace WuwaChest
                 hidden=TappoWindow.VisualMode.Start();
                 hidePet.Checked=true; allowMouse.Enabled=false;
                 state.Text="正在验证隐藏模式";
-                desc.Text="正在核对计数栏和画面变化。验证期间不会点击。";
+                desc.Text="正在核对本人计数栏。确认后会保持隐藏，定期检测宝箱。";
                 tray.Text="Wuwa Tappo · 正在验证隐藏模式";
                 Record(hidden.Description);
                 Schedule(0);
@@ -256,7 +256,7 @@ namespace WuwaChest
             if(working) {Schedule(1);return;}
             working=true; check.Enabled=false;
             var mode=hidden;
-            bool verifying=mode!=null && !mode.Verified;
+            bool checkingBar=mode!=null && !mode.HasBar;
             hidePet.Enabled=mode!=null;
             int ticket=epoch; bool allow=mode==null && allowMouse.Checked;
             Report report;
@@ -268,15 +268,14 @@ namespace WuwaChest
             {
                 report=mode==null ? new Report("本轮已跳过","无法读取桌宠界面。稍后自动重试。",15,"检测异常  "+ex.GetType().Name) :
                     new Report("隐藏检测已暂停",ex is InvalidOperationException || ex is TimeoutException ?
-                        ex.Message : "无法持续读取后台画面。可改用普通模式。",0,"无法确认画面更新，已停止点击。",true);
+                        ex.Message : "无法持续读取后台画面。可改用普通模式。",0,"无法核对桌宠窗口或计数栏，已停止点击。",true);
             }
             finally { working=false; }
             if(closing || IsDisposed) return;
             check.Enabled=hidePet.Enabled=!paused;
             if(ticket!=epoch || report==null) {watcher.ResetView();Schedule(1);return;}
-            if(mode!=null && !mode.Verified && !report.Stop && mode.Samples>0 && state.Text!=report.Title)
-                Record("计数栏可见，等待桌宠刷新。正常使用键鼠即可。");
-            if(verifying && mode.Verified && !report.Stop)Record("隐藏验证通过，已检测到本人的计数栏和画面更新。");
+            if(checkingBar && mode.HasBar && !report.Stop)
+                Record("已识别本人计数栏，静止时保持隐藏并继续检测。");
             if(report.Log!=null) Record(report.Log);
             if(report.Stop)
             {

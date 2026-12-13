@@ -29,29 +29,62 @@ namespace WuwaChest
             readonly Rectangle parked,desktop;
             readonly bool split,edge;
             const int Corner=4;
-            const int WaitLimit=120;
+            // 按窗口和取图方式独立保存两格的状态，不能把两个来源的差异当作新宝箱。
             sealed class Source
             {
                 internal IntPtr Window;
                 internal bool Print;
-                internal readonly HashSet<uint> Samples=new HashSet<uint>();
-                internal uint Last;
+                readonly HashSet<uint> samples=new HashSet<uint>();
+                readonly int[] empty=new int[2];
+                readonly Chest?[] arrivals=new Chest?[2];
+                uint last;
+                internal bool Animated {get{return samples.Count>=3;}}
+                internal bool Ready {get{return Animated || arrivals[0].HasValue || arrivals[1].HasValue;}}
+                internal bool IsNew(Chest hit)
+                {
+                    var item=arrivals[hit.Slot];
+                    return item.HasValue && item.Value.Same(hit);
+                }
+                internal void Consumed(int slot){arrivals[slot]=null;}
+                internal void RestartProof()
+                {
+                    samples.Clear();
+                    samples.Add(last);
+                    arrivals[0]=arrivals[1]=null;
+                }
+                internal void Reset()
+                {
+                    samples.Clear();
+                    for(int i=0;i<2;i++){empty[i]=0;arrivals[i]=null;}
+                }
+                internal bool Observe(List<Chest> seen,uint hash)
+                {
+                    bool changed=samples.Count!=0 && hash!=last;
+                    last=hash;
+                    if(!Animated)samples.Add(hash);
+                    for(int i=0;i<2;i++)
+                    {
+                        var found=seen.FindAll(c=>c.Slot==i);
+                        if(found.Count==0)
+                        {
+                            empty[i]=Math.Min(2,empty[i]+1);
+                            arrivals[i]=null;
+                            continue;
+                        }
+                        // 同一格连续两次为空，之后在新画面中出现唯一图标。仍需复核位置和输入窗。
+                        if(found.Count==1 && empty[i]>=2 && changed)arrivals[i]=found[0];
+                        else if(found.Count!=1 || !IsNew(found[0]))arrivals[i]=null;
+                        empty[i]=0;
+                    }
+                    return changed;
+                }
             }
             readonly List<Source> probes=new List<Source>();
             readonly Stopwatch idle=new Stopwatch();
             Source live;
             bool advanced;
             internal bool Verified {get{return live!=null;}}
-            internal int Samples
-            {
-                get
-                {
-                    int count=0;
-                    foreach(var probe in probes)count=Math.Max(count,probe.Samples.Count);
-                    return count;
-                }
-            }
-            internal int Remaining {get{return Math.Max(0,WaitLimit-(int)idle.Elapsed.TotalSeconds);}}
+            internal bool HasBar {get;private set;}
 
             VisualMode(IntPtr window,IntPtr child,Rectangle bounds)
             {
@@ -314,24 +347,26 @@ namespace WuwaChest
                 }
             }
 
-            // 单个来源分别积累三种有效画面。静止不等于黑屏，不把不同窗口的缓存拼成更新。
-            List<Chest> Probe(Func<bool> stop)
+            // 有本人计数栏就保留检测。静止期间没有截止时间，只有窗口或画面失效才停止。
+            List<Chest> Probe(Func<bool> stop,Source prior=null)
             {
                 bool first=probes.Count==0;
                 if(first)
                 {
-                    if(!idle.IsRunning)idle.Start();
                     foreach(bool print in new[]{true,false})
                     foreach(IntPtr candidate in split ? new[]{root,pane} : new[]{root})
-                        probes.Add(new Source{Window=candidate,Print=print});
+                    {
+                        bool same=prior!=null && prior.Window==candidate && prior.Print==print;
+                        probes.Add(same ? prior : new Source{Window=candidate,Print=print});
+                    }
                 }
                 bool valid=false;
                 foreach(var probe in probes.ToArray())
                 {
                     bool readable=false;
-                    for(int i=0;i<(first?4:1);i++)
+                    for(int i=0;i<(first?4:2);i++)
                     {
-                        if(i>0)Thread.Sleep(280);
+                        if(i>0)Thread.Sleep(240);
                         Check(stop);
                         uint hash;
                         List<Chest> seen;
@@ -343,22 +378,25 @@ namespace WuwaChest
                             if(i>=2 && !readable)break;
                             continue;
                         }
-                        valid=readable=true;
-                        probe.Last=hash;
-                        probe.Samples.Add(hash);
-                        if(probe.Samples.Count<3)continue;
-                        live=probe;
-                        probes.Clear();
-                        advanced=false;
-                        idle.Restart();
-                        return seen;
+                        valid=readable=HasBar=true;
+                        probe.Observe(seen,hash);
+                        if(probe.Ready)
+                        {
+                            live=probe;
+                            probes.Clear();
+                            advanced=false;
+                            idle.Restart();
+                            return seen;
+                        }
+                        if(!first)break;
                     }
-                    if(first && !readable)probes.Remove(probe);
+                    if(!readable)
+                    {
+                        probe.Reset();
+                        if(first)probes.Remove(probe);
+                    }
                 }
-                if(!valid)
-                    throw new InvalidOperationException("没有读到本人的计数栏。请检查不透明度，或使用普通模式。");
-                if(Remaining==0)
-                    throw new InvalidOperationException("等待 2 分钟仍未确认画面刷新，已停止隐藏。请使用普通模式。");
+                if(!valid)throw new InvalidOperationException("没有读到本人的计数栏。请检查不透明度，或使用普通模式。");
                 return new List<Chest>();
             }
 
@@ -366,20 +404,33 @@ namespace WuwaChest
             {
                 if(live==null)return Probe(stop);
                 uint hash;
-                var current=Frame(live,stop,out hash);
+                List<Chest> current=null;
+                try
+                {
+                    current=Frame(live,stop,out hash);
+                    if(current==null)
+                    {
+                        Thread.Sleep(200);
+                        current=Frame(live,stop,out hash);
+                    }
+                }
+                catch(OperationCanceledException){throw;}
+                catch(Exception){Check(stop);hash=0;}
                 if(current==null)
                 {
-                    Thread.Sleep(200);
-                    current=Frame(live,stop,out hash);
-                }
-                if(current==null)throw new InvalidOperationException("后台画面丢失或计数栏不可见，已停止隐藏。");
-                advanced=hash!=live.Last;
-                if(advanced){live.Last=hash;idle.Restart();}
-                else if(idle.Elapsed.TotalSeconds>30)
-                {
-                    // 重新验证期间不推进宝箱冷却状态，更不会使用原坐标尝试点击。
+                    // 取图方式失效时重新核对各来源，不能沿用旧坐标和旧的空格记录。
                     live=null;
                     return Probe(stop);
+                }
+                advanced=live.Observe(current,hash);
+                if(advanced)idle.Restart();
+                else if(idle.Elapsed.TotalSeconds>30)
+                {
+                    // 给其他取图方式发现新画面的机会，同时保留同一来源的空格记录。
+                    var prior=live;
+                    prior.RestartProof();
+                    live=null;
+                    return Probe(stop,prior);
                 }
                 return current;
             }
@@ -387,14 +438,15 @@ namespace WuwaChest
             internal ClickResult Click(Chest hit,Func<bool> stop)
             {
                 if(!Verified || stop() || !NoHeldKeys() || OtherFullScreen())return ClickResult.Busy;
+                var source=live;
                 bool changed=advanced;
                 Thread.Sleep(170);
                 var currentPane=Bounds(pane);
                 var choices=Read(stop).FindAll(c=>c.Slot==hit.Slot);
-                if(!Verified || choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
+                if(live!=source || choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
                 if(Bounds(pane)!=currentPane)return ClickResult.Covered;
-                // 两次稳定识别和最终复核之间必须有新画面，不要求恰好在最后 170ms 更新。
-                if(!changed && !advanced)return ClickResult.Busy;
+                // 新出现的宝箱可能只刷新一帧。已存在的图标仍须通过动态画面复核。
+                if(!source.IsNew(hit) && (!source.Animated || (!changed && !advanced)))return ClickResult.Busy;
                 Point p=choices[0].Center;
                 p.Offset(parked.Location);
                 RECT client;
@@ -406,6 +458,7 @@ namespace WuwaChest
                 if(!NoHeldKeys() || OtherFullScreen() || stop())return ClickResult.Busy;
                 if(Bounds(pane)!=currentPane || Pid(pane)!=pid)return ClickResult.Covered;
                 if(!PostMessage(pane,0x201,new IntPtr(1),pos))return ClickResult.Blocked;
+                source.Consumed(hit.Slot);
                 return PostMessage(pane,0x202,IntPtr.Zero,pos) ? ClickResult.Sent : ClickResult.Uncertain;
             }
         }
