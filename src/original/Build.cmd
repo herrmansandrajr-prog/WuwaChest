@@ -8,7 +8,7 @@ if not exist "%CSC%" (
  popd
  exit /b 1
 )
-"%CSC%" /nologo /codepage:65001 /optimize+ /target:winexe /platform:anycpu /out:WuwaChest.exe /reference:System.Drawing.dll /reference:System.Windows.Forms.dll Program.cs ChestVision.cs TappoWindow.cs Watcher.cs
+"%CSC%" /nologo /codepage:65001 /optimize+ /target:winexe /platform:anycpu /out:WuwaChest.exe /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll Program.cs ChestVision.cs TappoWindow.cs Watcher.cs StartupShortcut.cs
 if errorlevel 1 (
  echo Build failed. Close WuwaChest before rebuilding.
  popd
