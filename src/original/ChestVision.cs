@@ -29,11 +29,12 @@ namespace WuwaChest
         readonly byte[] mask;
         readonly Point origin;
         internal uint Fingerprint {get;private set;}
-        internal Vision(Bitmap image, Point topLeft, bool checkMotion=false)
+        internal Vision(Bitmap image, Point topLeft, bool checkMotion=false, Rectangle? motionArea=null)
         {
             origin = topLeft;
             w = image.Width; h = image.Height;
             mask = new byte[w*h];
+            Rectangle watch=motionArea ?? new Rectangle(0,0,w,h);
             BitmapData data = image.LockBits(new Rectangle(0,0,w,h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try
             {
@@ -41,8 +42,8 @@ namespace WuwaChest
                 for (int y = 0; y < h; y++)
                 {
                     Marshal.Copy(IntPtr.Add(data.Scan0, data.Stride*y), row, 0, w);
-                    if(checkMotion && y%3==0)
-                        for(int i=0;i<w;i+=3)
+                    if(checkMotion && y>=watch.Top && y<watch.Bottom)
+                        for(int i=watch.Left;i<watch.Right;i++)
                             Fingerprint=unchecked(Fingerprint*16777619u ^ ((uint)row[i]&0xFFFFFFu));
                     for (int x = 0, p = y*w; x < w; x++, p++)
                     {

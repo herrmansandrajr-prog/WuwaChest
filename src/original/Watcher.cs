@@ -73,6 +73,12 @@ namespace WuwaChest
             {
                 pointer=false;
                 seen=hidden.Read(cancelled);
+                if(!hidden.Verified)
+                {
+                    ResetView();
+                    return new Report("已隐藏，等待画面刷新","已读到计数栏，确认了 "+hidden.Samples+
+                        "/3 张不同画面。等待期间不点击，剩余 "+hidden.Remaining+" 秒。",3);
+                }
             }
             else
             {

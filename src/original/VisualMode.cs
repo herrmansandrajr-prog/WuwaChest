@@ -26,18 +26,39 @@ namespace WuwaChest
             const uint MoveOnly=0x0001|0x0004|0x0010|0x0200; // 保持尺寸、层级和焦点
             readonly IntPtr root,pane;
             readonly uint pid;
-            readonly Rectangle parked;
-            readonly bool split;
-            IntPtr capture;
-            bool? usePrint;
-            uint lastFrame;
-            readonly Stopwatch unchanged=new Stopwatch();
-            internal bool Verified {get{return usePrint.HasValue;}}
+            readonly Rectangle parked,desktop;
+            readonly bool split,edge;
+            const int Corner=4;
+            const int WaitLimit=120;
+            sealed class Source
+            {
+                internal IntPtr Window;
+                internal bool Print;
+                internal readonly HashSet<uint> Samples=new HashSet<uint>();
+                internal uint Last;
+            }
+            readonly List<Source> probes=new List<Source>();
+            readonly Stopwatch idle=new Stopwatch();
+            Source live;
+            bool advanced;
+            internal bool Verified {get{return live!=null;}}
+            internal int Samples
+            {
+                get
+                {
+                    int count=0;
+                    foreach(var probe in probes)count=Math.Max(count,probe.Samples.Count);
+                    return count;
+                }
+            }
+            internal int Remaining {get{return Math.Max(0,WaitLimit-(int)idle.Elapsed.TotalSeconds);}}
 
             VisualMode(IntPtr window,IntPtr child,Rectangle bounds)
             {
                 root=window; pane=child; pid=Pid(window); parked=bounds;
                 split=child!=window && GetAncestor(child,2)==child;
+                desktop=SystemInformation.VirtualScreen;
+                edge=desktop.IntersectsWith(parked);
             }
 
             static Rectangle Bounds(IntPtr h)
@@ -174,8 +195,32 @@ namespace WuwaChest
                 get
                 {
                     var b=Bounds(pane);
-                    return "画面 "+parked.Width+"×"+parked.Height+"，"+(split?"独立输入窗 ":"输入区 ")+b.Width+"×"+b.Height;
+                    return (edge?"边角模式 ":"屏外模式 ")+parked.Width+"×"+parked.Height+"，"+(split?"独立输入窗 ":"输入区 ")+b.Width+"×"+b.Height;
                 }
+            }
+            // 对大画面与小输入窗分离的桌宠，只让远离桌宠的一个角与显示器相交。
+            // 不改透明度或窗口样式。输入窗必须完全离开可用屏幕，并留出活动余量。
+            static bool CornerPosition(Rectangle screen,Rectangle view,Rectangle input,out Rectangle target)
+            {
+                target=Rectangle.Empty;
+                if(view.Width<2*input.Width || view.Height<2*input.Height || !view.Contains(input))return false;
+                int best=-1;
+                foreach(int x in new[]{screen.Right-Corner,screen.Left+Corner-view.Width})
+                foreach(int y in new[]{screen.Bottom-Corner,screen.Top+Corner-view.Height})
+                {
+                    var candidate=new Rectangle(x,y,view.Width,view.Height);
+                    if(candidate.Left < -32760 || candidate.Right>32760 || candidate.Top < -32760 || candidate.Bottom>32760)continue;
+                    var overlap=Rectangle.Intersect(candidate,screen);
+                    if(!Array.Exists(Screen.AllScreens,s=>s.Bounds.Contains(overlap)))continue;
+                    var box=input;
+                    box.Offset(x-view.X,y-view.Y);
+                    box.Inflate(48,48);
+                    if(screen.IntersectsWith(box))continue;
+                    int distance=Math.Max(box.Left-screen.Right,screen.Left-box.Right)
+                               + Math.Max(box.Top-screen.Bottom,screen.Top-box.Bottom);
+                    if(distance>best){best=distance;target=candidate;}
+                }
+                return best>=0;
             }
             internal static VisualMode Start()
             {
@@ -193,13 +238,17 @@ namespace WuwaChest
                 if(!OnScreen(old) || !OnScreen(oldInput) || (long)old.Width*old.Height>20000000)
                     throw new InvalidOperationException("桌宠位置或大小异常，请将桌宠放回屏幕内。");
                 // 两个独立顶层窗口平移相同距离，子窗口则随父窗移动。
-                Rectangle group=Rectangle.Union(old,oldInput);
-                int dx=desktop.Right+64-group.Left;
-                if(group.Right+dx>32760)dx=desktop.Left-64-group.Right;
-                if(group.Left+dx< -32760 || group.Right+dx>32760)
-                    throw new InvalidOperationException("当前显示器布局不支持隐藏。");
-                var dest=old;
-                dest.Offset(dx,0);
+                Rectangle dest;
+                if(input==window || GetAncestor(input,2)!=input || !CornerPosition(desktop,old,oldInput,out dest))
+                {
+                    Rectangle group=Rectangle.Union(old,oldInput);
+                    int dx=desktop.Right+64-group.Left;
+                    if(group.Right+dx>32760)dx=desktop.Left-64-group.Right;
+                    if(group.Left+dx< -32760 || group.Right+dx>32760)
+                        throw new InvalidOperationException("当前显示器布局不支持隐藏。");
+                    dest=old;
+                    dest.Offset(dx,0);
+                }
                 var mode=new VisualMode(window,input,dest);
                 if(mode.pid!=id)throw new InvalidOperationException("桌宠已重新启动，请重试。");
                 Remember(window,id,old);
@@ -209,7 +258,7 @@ namespace WuwaChest
                     Move(window,id,dest.Location);
                     if(mode.split)
                     {
-                        oldInput.Offset(dx,0);
+                        oldInput.Offset(dest.X-old.X,dest.Y-old.Y);
                         if(Bounds(input).Location!=oldInput.Location)Move(input,id,oldInput.Location);
                     }
                     if(!mode.Valid())throw new InvalidOperationException("桌宠未能保持在屏幕外，已停止隐藏。");
@@ -225,7 +274,12 @@ namespace WuwaChest
             {
                 if(Pid(root)!=pid || !IsTappo(pid) || !Marked(root) || !IsPetRoot(root) ||
                     IsHungAppWindow(root) || Pid(pane)!=pid || !IsWindowVisible(pane) || !IsPane(pane) ||
-                    Bounds(root)!=parked || SystemInformation.VirtualScreen.IntersectsWith(parked))return false;
+                    Bounds(root)!=parked || SystemInformation.VirtualScreen!=desktop)return false;
+                if(edge)
+                {
+                    var overlap=Rectangle.Intersect(parked,desktop);
+                    if(!split || overlap.Width>Corner || overlap.Height>Corner)return false;
+                }
                 if(!split)return GetAncestor(pane,2)==root;
                 var b=Bounds(pane);
                 return GetAncestor(pane,2)==pane && Marked(pane) && !IsIconic(pane) && !IsHungAppWindow(pane)
@@ -238,81 +292,109 @@ namespace WuwaChest
                 if(!Valid())throw new InvalidOperationException("桌宠已移动、隐藏或退出，已停止后台检测。");
             }
 
-            List<Chest> Frame(bool print,Func<bool> stop,out uint hash)
+            List<Chest> Frame(Source source,Func<bool> stop,out uint hash)
             {
                 Check(stop);
+                IntPtr capture=source.Window;
                 var area=Bounds(capture);
+                var input=Bounds(pane);
                 if(area.Width<32 || area.Height<32 || (long)area.Width*area.Height>20000000)
                     throw new InvalidOperationException("桌宠画面大小异常。");
-                using(Bitmap image=print ? WindowFrame.Print(capture,area.Size,stop) : WindowFrame.Read(capture,area.Size,stop))
+                using(Bitmap image=source.Print ? WindowFrame.Print(capture,area.Size,stop) : WindowFrame.Read(capture,area.Size,stop))
                 {
                     Check(stop);
-                    if(Bounds(capture)!=area){hash=0;return null;}
+                    if(Bounds(capture)!=area || Bounds(pane)!=input){hash=0;return null;}
                     var origin=new Point(area.Left-parked.Left,area.Top-parked.Top);
-                    var vision=new Vision(image,origin,true);
+                    var sample=Rectangle.Intersect(input,area);
+                    sample.Offset(-area.X,-area.Y);
+                    var vision=new Vision(image,origin,true,sample);
                     hash=vision.Fingerprint;
                     var hits=vision.Find();
                     return hits.Count!=0 || vision.HasOwnBar() ? hits : null;
                 }
             }
 
-            // 首帧可能是窗口移动前的缓存。需同一渠道采到三张不同的本人画面。
-            internal List<Chest> Read(Func<bool> stop)
+            // 单个来源分别积累三种有效画面。静止不等于黑屏，不把不同窗口的缓存拼成更新。
+            List<Chest> Probe(Func<bool> stop)
             {
-                uint hash;
-                if(!Verified)
+                bool first=probes.Count==0;
+                if(first)
                 {
-                    bool staticFrame=false;
+                    if(!idle.IsRunning)idle.Start();
                     foreach(bool print in new[]{true,false})
                     foreach(IntPtr candidate in split ? new[]{root,pane} : new[]{root})
-                    {
-                        capture=candidate;
-                        var frames=new HashSet<uint>();
-                        for(int i=0;i<8;i++)
-                        {
-                            if(i>0)Thread.Sleep(300);
-                            Check(stop);
-                            List<Chest> seen;
-                            try {seen=Frame(print,stop,out hash);}
-                            catch(OperationCanceledException){throw;}
-                            catch(Exception){Check(stop);break;}
-                            if(seen==null)
-                            {
-                                if(i>=2 && frames.Count==0)break;
-                                continue;
-                            }
-                            if(!frames.Add(hash)){staticFrame=true;continue;}
-                            if(frames.Count<3)continue;
-                            usePrint=print; lastFrame=hash; unchanged.Restart();
-                            return seen;
-                        }
-                    }
-                    throw new InvalidOperationException(staticFrame ? "屏幕外的桌宠画面没有更新，已停止隐藏。" :
-                        "屏幕外无法读取本人计数栏。请检查不透明度和桌宠版本。");
+                        probes.Add(new Source{Window=candidate,Print=print});
                 }
-                var current=Frame(usePrint.Value,stop,out hash);
+                bool valid=false;
+                foreach(var probe in probes.ToArray())
+                {
+                    bool readable=false;
+                    for(int i=0;i<(first?4:1);i++)
+                    {
+                        if(i>0)Thread.Sleep(280);
+                        Check(stop);
+                        uint hash;
+                        List<Chest> seen;
+                        try{seen=Frame(probe,stop,out hash);}
+                        catch(OperationCanceledException){throw;}
+                        catch(Exception){Check(stop);break;}
+                        if(seen==null)
+                        {
+                            if(i>=2 && !readable)break;
+                            continue;
+                        }
+                        valid=readable=true;
+                        probe.Last=hash;
+                        probe.Samples.Add(hash);
+                        if(probe.Samples.Count<3)continue;
+                        live=probe;
+                        probes.Clear();
+                        advanced=false;
+                        idle.Restart();
+                        return seen;
+                    }
+                    if(first && !readable)probes.Remove(probe);
+                }
+                if(!valid)
+                    throw new InvalidOperationException("没有读到本人的计数栏。请检查不透明度，或使用普通模式。");
+                if(Remaining==0)
+                    throw new InvalidOperationException("等待 2 分钟仍未确认画面刷新，已停止隐藏。请使用普通模式。");
+                return new List<Chest>();
+            }
+
+            internal List<Chest> Read(Func<bool> stop)
+            {
+                if(live==null)return Probe(stop);
+                uint hash;
+                var current=Frame(live,stop,out hash);
                 if(current==null)
                 {
                     Thread.Sleep(200);
-                    current=Frame(usePrint.Value,stop,out hash);
+                    current=Frame(live,stop,out hash);
                 }
                 if(current==null)throw new InvalidOperationException("后台画面丢失或计数栏不可见，已停止隐藏。");
-                if(hash!=lastFrame){lastFrame=hash;unchanged.Restart();}
-                else if(unchanged.Elapsed.TotalSeconds>30)
-                    throw new InvalidOperationException("后台画面持续未更新，已停止隐藏。");
+                advanced=hash!=live.Last;
+                if(advanced){live.Last=hash;idle.Restart();}
+                else if(idle.Elapsed.TotalSeconds>30)
+                {
+                    // 重新验证期间不推进宝箱冷却状态，更不会使用原坐标尝试点击。
+                    live=null;
+                    return Probe(stop);
+                }
                 return current;
             }
 
             internal ClickResult Click(Chest hit,Func<bool> stop)
             {
-                if(stop() || !NoHeldKeys() || OtherFullScreen())return ClickResult.Busy;
-                uint before=lastFrame;
+                if(!Verified || stop() || !NoHeldKeys() || OtherFullScreen())return ClickResult.Busy;
+                bool changed=advanced;
                 Thread.Sleep(170);
                 var currentPane=Bounds(pane);
                 var choices=Read(stop).FindAll(c=>c.Slot==hit.Slot);
-                if(choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
+                if(!Verified || choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
                 if(Bounds(pane)!=currentPane)return ClickResult.Covered;
-                if(lastFrame==before)return ClickResult.Busy;
+                // 两次稳定识别和最终复核之间必须有新画面，不要求恰好在最后 170ms 更新。
+                if(!changed && !advanced)return ClickResult.Busy;
                 Point p=choices[0].Center;
                 p.Offset(parked.Location);
                 RECT client;
