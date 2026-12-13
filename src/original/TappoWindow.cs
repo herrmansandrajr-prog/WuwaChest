@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -12,7 +13,7 @@ namespace WuwaChest
 {
     internal enum ClickResult { Sent, Busy, Covered, Blocked, Unavailable, Uncertain }
 
-    internal static class TappoWindow
+    internal static partial class TappoWindow
     {
         // 只接受这套安装。搬过目录后修改这里，再用 Build.cmd 编译。
         internal const string Target = @"D:\WuwaTappo\WuwaTappo.exe";
@@ -111,12 +112,17 @@ namespace WuwaChest
             return pt.X<=bounds.Left && pt.Y<=bounds.Top && pt.X+r.R>=bounds.Right &&
                    pt.Y+r.B>=bounds.Bottom && !IsTappo(Pid(h));
         }
+        static HashSet<uint> PetIds()
+        {
+            var ids=new HashSet<uint>();
+            foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Target)))
+                using (p) { if (IsTappo((uint)p.Id)) ids.Add((uint)p.Id); }
+            return ids;
+        }
         // 只扫经完整路径核验的可见桌宠窗口，图像仅在内存中短暂存在。
         internal static List<Rectangle> Areas()
         {
-            var ids=new HashSet<uint>();
-            foreach (Process p in Process.GetProcessesByName("WuwaTappo"))
-                using (p) { if (IsTappo((uint)p.Id)) ids.Add((uint)p.Id); }
+            var ids=PetIds();
             var areas=new List<Rectangle>();
             if(ids.Count==0) return areas;
             EnumWindows(delegate(IntPtr h,IntPtr unused) {

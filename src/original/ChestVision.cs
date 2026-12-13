@@ -24,11 +24,12 @@ namespace WuwaChest
 
     internal sealed class Vision
     {
-        const byte Gold = 1, Brown = 2, Cream = 4, Ink = 8;
+        const byte Gold = 1, Brown = 2, Cream = 4, Ink = 8, Warm = 16;
         readonly int w, h;
         readonly byte[] mask;
         readonly Point origin;
-        internal Vision(Bitmap image, Point topLeft)
+        internal uint Fingerprint {get;private set;}
+        internal Vision(Bitmap image, Point topLeft, bool checkMotion=false)
         {
             origin = topLeft;
             w = image.Width; h = image.Height;
@@ -40,12 +41,16 @@ namespace WuwaChest
                 for (int y = 0; y < h; y++)
                 {
                     Marshal.Copy(IntPtr.Add(data.Scan0, data.Stride*y), row, 0, w);
+                    if(checkMotion && y%3==0)
+                        for(int i=0;i<w;i+=3)
+                            Fingerprint=unchecked(Fingerprint*16777619u ^ ((uint)row[i]&0xFFFFFFu));
                     for (int x = 0, p = y*w; x < w; x++, p++)
                     {
                         int c = row[x], r = (c>>16)&255, g = (c>>8)&255, b = c&255;
                         if (r >= 231 && g >= 188 && g <= 227 && b >= 121 && b <= 169 &&
                             r-g >= 29 && g-b >= 46) mask[p] = Gold;
-                        else if (r >= 228 && g >= 223 && b >= 209 && r-b <= 36 && r+9 >= g) mask[p] = Cream;
+                        else if (r >= 228 && g >= 223 && b >= 209 && r-b <= 36 && r+9 >= g)
+                            mask[p] = r-b>=7 && r>g ? (byte)(Cream|Warm) : Cream;
                         else if (r >= 104 && r <= 169 && g >= 57 && g <= 123 && b >= 29 && b <= 93 &&
                                  r-g >= 30 && r-g <= 69 && g-b >= 13 && g-b <= 46) mask[p] = Brown | Ink;
                         else if (r >= 121 && r < 221 && r-g >= 14 && g-b >= 8 && r-b >= 29) mask[p] = Ink;
@@ -106,6 +111,34 @@ namespace WuwaChest
             for (int k=-radius; k<=radius; k++)
                 if (Has(sx+23*s, sy+k, Ink) && Has(sx+27*s, sy+k, Ink)) lines++;
             return lines >= 1;
+        }
+
+        // 没有宝箱时，仍需区分空白画面与有效的等待状态。
+        internal bool HasOwnBar()
+        {
+            for(int y=3;y<h-3;y++)
+            {
+                int start=y*w,end=start+w;
+                for(int p=start;p<end;)
+                {
+                    if(mask[p]!=Gold) {p++;continue;}
+                    int first=p;
+                    while(p<end && mask[p]==Gold)p++;
+                    int n=p-first;
+                    if(n>88)continue;
+                    int x=(first+p-1)/2-start;
+                    if(!Has(x,y-1,Gold) && !Has(x,y+1,Gold) &&
+                        !(n<=3 && Has(x,y-2,Gold) && Has(x,y+2,Gold)))continue;
+                    int hi=Math.Min(126,(int)Math.Ceiling(28*(n+3)/8.0));
+                    for(int m=Math.Max(11,(int)(28*(n-2)/18.0));m<=hi;m++)
+                    {
+                        double scale=m/28.0;
+                        if((Has(x-23*scale,y-5*scale,Warm) || Has(x-23*scale,y+5*scale,Warm)) &&
+                            Has(x+16*scale,y,Cream) && OwnBar(x,y,scale))return true;
+                    }
+                }
+            }
+            return false;
         }
 
         int SlotFor(double x, double y, double s)
