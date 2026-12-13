@@ -67,7 +67,7 @@ namespace WuwaChest
             SuspendLayout();
             AutoScaleMode=AutoScaleMode.Dpi;
             AutoScaleDimensions=new SizeF(96,96);
-            Text="Wuwa Tappo  ·  自动领箱"; Icon=ChestIcon();
+            Text="Wuwa Tappo  ·  自动领箱（多窗口版）"; Icon=ChestIcon();
             StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedSingle;
             BackColor=Color.White; ClientSize=new Size(450,426); MaximizeBox=false;
             Font=new Font("Microsoft YaHei UI",14,GraphicsUnit.Pixel);
@@ -186,7 +186,7 @@ namespace WuwaChest
                 state.Text="正在验证隐藏模式";
                 desc.Text="正在检查桌宠画面是否更新。如果无法验证，将恢复位置并暂停。";
                 tray.Text="Wuwa Tappo · 正在验证隐藏模式";
-                Record("正在检查后台画面。取消勾选可恢复桌宠。");
+                Record(hidden.Description);
                 Schedule(0);
             }
             catch(Exception ex)
@@ -268,7 +268,7 @@ namespace WuwaChest
             {
                 report=mode==null ? new Report("本轮已跳过","无法读取桌宠界面。稍后自动重试。",15,"检测异常  "+ex.GetType().Name) :
                     new Report("隐藏检测已暂停",ex is InvalidOperationException || ex is TimeoutException ?
-                        ex.Message : "无法持续读取后台画面。可改用普通模式。",0,"后台画面无法验证，已停止点击。",true);
+                        ex.Message : "无法持续读取后台画面。可改用普通模式。",0,"后台画面验证失败  "+ex.GetType().Name,true);
             }
             finally { working=false; }
             if(closing || IsDisposed) return;

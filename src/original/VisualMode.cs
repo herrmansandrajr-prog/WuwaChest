@@ -10,6 +10,7 @@ namespace WuwaChest
 {
     internal static partial class TappoWindow
     {
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint command);
         [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h,EnumProc fn,IntPtr param);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
         [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
@@ -26,6 +27,8 @@ namespace WuwaChest
             readonly IntPtr root,pane;
             readonly uint pid;
             readonly Rectangle parked;
+            readonly bool split;
+            IntPtr capture;
             bool? usePrint;
             uint lastFrame;
             readonly Stopwatch unchanged=new Stopwatch();
@@ -34,6 +37,7 @@ namespace WuwaChest
             VisualMode(IntPtr window,IntPtr child,Rectangle bounds)
             {
                 root=window; pane=child; pid=Pid(window); parked=bounds;
+                split=child!=window && GetAncestor(child,2)==child;
             }
 
             static Rectangle Bounds(IntPtr h)
@@ -64,59 +68,151 @@ namespace WuwaChest
                 Clear(h);
                 return true;
             }
-            internal bool Restore(){return RestoreWindow(root,pid);}
+            internal bool Restore()
+            {
+                bool ok=RestoreWindow(root,pid);
+                if(split)ok&=RestoreWindow(pane,pid);
+                return ok;
+            }
             // 强制结束助手后，再次启动也可找到上次移走的同一窗口。
             internal static bool Recover()
             {
-                bool ok=true;
+                var windows=new List<IntPtr>();
                 EnumWindows(delegate(IntPtr h,IntPtr arg){
-                    if(Marked(h) && IsTappo(Pid(h)))ok&=RestoreWindow(h,Pid(h));
+                    if(Marked(h) && IsTappo(Pid(h)))windows.Add(h);
                     return true;
                 },IntPtr.Zero);
+                // 画面窗复位时可能同时带动输入窗，最后单独复位输入窗。
+                bool ok=true;
+                foreach(bool input in new[]{false,true})
+                    foreach(IntPtr h in windows)
+                        if(IsPane(h)==input)ok&=RestoreWindow(h,Pid(h));
                 return ok;
             }
 
+            // Windows 会把桌宠的顶层输入窗和辅助小窗一并枚举出来。
+            // 先找有效的输入区域，再按父子关系、所属进程和相对位置找到配套画面。
+            static bool OnScreen(Rectangle b)
+            {
+                return b.Width>=32 && b.Height>=32 &&
+                    Array.Exists(Screen.AllScreens,s=>s.Bounds.IntersectsWith(b));
+            }
+            static void Locate(out IntPtr window,out IntPtr input)
+            {
+                var ids=PetIds();
+                if(ids.Count==0)throw new InvalidOperationException("未匹配到桌宠进程。请核对安装位置和两个程序的运行权限。");
+                var renders=new List<IntPtr>();
+                var inputs=new List<IntPtr>();
+                int invisible=0, tiny=0;
+                EnumWindows(delegate(IntPtr h,IntPtr arg){
+                    uint id=Pid(h);
+                    if(!ids.Contains(id))return true;
+                    if(!IsWindowVisible(h) || IsIconic(h)){invisible++;return true;}
+                    var b=Bounds(h);
+                    if(!OnScreen(b)){tiny++;return true;}
+                    if(IsPane(h)){inputs.Add(h);return true;}
+                    if(!IsPetRoot(h))return true;
+                    renders.Add(h);
+                    EnumChildWindows(h,delegate(IntPtr child,IntPtr unused){
+                        if(Pid(child)==id && IsWindowVisible(child) && IsPane(child) && OnScreen(Bounds(child)))
+                            inputs.Add(child);
+                        return true;
+                    },IntPtr.Zero);
+                    return true;
+                },IntPtr.Zero);
+                if(inputs.Count==0 && renders.Count==0)
+                    throw new InvalidOperationException("桌宠进程已找到，但没有可见主窗。隐藏 "+invisible+" 个，小窗或屏外 "+tiny+" 个。");
+                if(inputs.Count==0)
+                    throw new InvalidOperationException("找到 "+renders.Count+" 个桌宠主窗，未找到可见输入窗。请先显示本人计数栏。");
+                if(inputs.Count>1)
+                    throw new InvalidOperationException("检测到 "+inputs.Count+" 个桌宠输入区域。请暂时关闭联机同伴后重试。");
+                IntPtr pane=inputs[0],parent=GetAncestor(pane,2);
+                input=pane;
+                if(parent!=pane)
+                {
+                    if(!renders.Contains(parent))throw new InvalidOperationException("输入窗所属的桌宠窗口已变化，请重试。");
+                    window=parent;
+                    return;
+                }
+                var box=Bounds(pane);
+                var same=renders.FindAll(h=>Pid(h)==Pid(pane));
+                var possible=same.FindAll(h=>{
+                    var view=Bounds(h);
+                    return view.Contains(box.Left+box.Width/2,box.Top+box.Height/2) ||
+                        box.Contains(view.Left+view.Width/2,view.Top+view.Height/2);
+                });
+                // 独立弹窗既可能有所有者，也可能和绘制窗口平级。
+                IntPtr owner=GetWindow(pane,4); // GW_OWNER
+                if(possible.Contains(owner))window=owner;
+                else if(possible.Count==1)window=possible[0];
+                else if(same.Count==0)window=pane;
+                else throw new InvalidOperationException("匹配到 "+possible.Count+" 个覆盖桌宠的画面窗口。无法确认时不会移动或点击。");
+                if(renders.Exists(h=>Pid(h)!=Pid(pane)))
+                    throw new InvalidOperationException("发现不同进程的桌宠窗口，请只保留一个桌宠客户端。");
+            }
+
+            static void Remember(IntPtr h,uint id,Rectangle before)
+            {
+                if(Pid(h)!=id || !IsTappo(id) || IsHungAppWindow(h) || Marked(h) || Bounds(h)!=before)
+                    throw new InvalidOperationException("桌宠位置已变动或窗口繁忙。请稍后重试。");
+                if(!SetProp(h,SavedX,new IntPtr(before.X+Offset)))
+                    throw new InvalidOperationException("无法记录桌宠位置。请检查两程序权限是否一致。");
+                if(!SetProp(h,SavedY,new IntPtr(before.Y+Offset)))
+                {
+                    Clear(h);
+                    throw new InvalidOperationException("无法记录桌宠位置。");
+                }
+            }
+            static void Move(IntPtr h,uint id,Point point)
+            {
+                if(Pid(h)!=id || !Marked(h) || IsHungAppWindow(h) ||
+                    !SetWindowPos(h,IntPtr.Zero,point.X,point.Y,0,0,MoveOnly))
+                    throw new InvalidOperationException("未能移动已核对的桌宠窗口。请检查桌宠是否响应。");
+            }
+            internal string Description
+            {
+                get
+                {
+                    var b=Bounds(pane);
+                    return "画面 "+parked.Width+"×"+parked.Height+"，"+(split?"独立输入窗 ":"输入区 ")+b.Width+"×"+b.Height;
+                }
+            }
             internal static VisualMode Start()
             {
                 if(OtherFullScreen())throw new InvalidOperationException("请先退出其他应用的全屏模式。");
-                var roots=new List<IntPtr>();
-                var ids=PetIds();
-                EnumWindows(delegate(IntPtr h,IntPtr arg){
-                    if(ids.Contains(Pid(h)) && IsPetRoot(h))roots.Add(h);
-                    return true;
-                },IntPtr.Zero);
-                if(roots.Count!=1)throw new InvalidOperationException("请先显示一个桌宠。若用 F9 隐藏过，请先用 F9 恢复。");
-                IntPtr window=roots[0];
+                IntPtr window,input;
+                Locate(out window,out input);
                 uint id=Pid(window);
-                if(!IsTappo(id) || IsHungAppWindow(window) || Marked(window))
-                    throw new InvalidOperationException("桌宠繁忙或上次未复位。请先从托盘恢复桌宠。");
-                var panes=new List<IntPtr>();
-                if(IsPane(window))panes.Add(window);
-                EnumChildWindows(window,delegate(IntPtr h,IntPtr arg){
-                    if(Pid(h)==id && IsWindowVisible(h) && IsPane(h))panes.Add(h);
-                    return true;
-                },IntPtr.Zero);
-                if(panes.Count!=1)throw new InvalidOperationException("无法唯一确定桌宠输入窗格，已跳过隐藏。");
-                Rectangle old=Bounds(window), desktop=SystemInformation.VirtualScreen;
-                if(old.Width<32 || old.Height<32 || (long)old.Width*old.Height>20000000 ||
-                    !Array.Exists(Screen.AllScreens,s=>s.Bounds.IntersectsWith(old)))
-                    throw new InvalidOperationException("请先将桌宠放回屏幕内。");
-                var dest=new Rectangle(desktop.Right+64,old.Y,old.Width,old.Height);
-                if(dest.Right>32760)dest.X=desktop.Left-old.Width-64;
-                if(dest.Left< -32760 || dest.IntersectsWith(desktop))
+                if(id!=Pid(input) || !IsTappo(id) || !IsPetRoot(window) || !IsPane(input))
+                    throw new InvalidOperationException("桌宠窗口归属已改变，请重试。");
+                if(Marked(window) || Marked(input))
+                    throw new InvalidOperationException("上次未复位。请先在助手托盘选择「恢复桌宠」。");
+                var old=Bounds(window);
+                var oldInput=Bounds(input);
+                var desktop=SystemInformation.VirtualScreen;
+                if(!OnScreen(old) || !OnScreen(oldInput) || (long)old.Width*old.Height>20000000)
+                    throw new InvalidOperationException("桌宠位置或大小异常，请将桌宠放回屏幕内。");
+                // 两个独立顶层窗口平移相同距离，子窗口则随父窗移动。
+                Rectangle group=Rectangle.Union(old,oldInput);
+                int dx=desktop.Right+64-group.Left;
+                if(group.Right+dx>32760)dx=desktop.Left-64-group.Right;
+                if(group.Left+dx< -32760 || group.Right+dx>32760)
                     throw new InvalidOperationException("当前显示器布局不支持隐藏。");
-                var mode=new VisualMode(window,panes[0],dest);
-                if(mode.pid!=id || Bounds(window)!=old || !SetProp(window,SavedX,new IntPtr(old.X+Offset)))
-                    throw new InvalidOperationException("无法记录桌宠位置。请检查两程序权限是否一致。");
-                if(!SetProp(window,SavedY,new IntPtr(old.Y+Offset)))
-                {
-                    Clear(window);
-                    throw new InvalidOperationException("无法记录桌宠位置。");
-                }
+                var dest=old;
+                dest.Offset(dx,0);
+                var mode=new VisualMode(window,input,dest);
+                if(mode.pid!=id)throw new InvalidOperationException("桌宠已重新启动，请重试。");
+                Remember(window,id,old);
                 try
                 {
-                    if(!SetWindowPos(window,IntPtr.Zero,dest.X,dest.Y,0,0,MoveOnly) || !mode.Valid())
-                        throw new InvalidOperationException("桌宠未能保持在屏幕外，已停止隐藏。");
+                    if(mode.split)Remember(input,id,oldInput);
+                    Move(window,id,dest.Location);
+                    if(mode.split)
+                    {
+                        oldInput.Offset(dx,0);
+                        if(Bounds(input).Location!=oldInput.Location)Move(input,id,oldInput.Location);
+                    }
+                    if(!mode.Valid())throw new InvalidOperationException("桌宠未能保持在屏幕外，已停止隐藏。");
                     return mode;
                 }
                 catch
@@ -125,13 +221,16 @@ namespace WuwaChest
                     throw;
                 }
             }
-
             bool Valid()
             {
-                return Pid(root)==pid && IsTappo(pid) && Marked(root) && IsPetRoot(root) &&
-                    !IsHungAppWindow(root) && Pid(pane)==pid && GetAncestor(pane,2)==root &&
-                    IsWindowVisible(pane) && IsPane(pane) && Bounds(root)==parked &&
-                    !SystemInformation.VirtualScreen.IntersectsWith(parked);
+                if(Pid(root)!=pid || !IsTappo(pid) || !Marked(root) || !IsPetRoot(root) ||
+                    IsHungAppWindow(root) || Pid(pane)!=pid || !IsWindowVisible(pane) || !IsPane(pane) ||
+                    Bounds(root)!=parked || SystemInformation.VirtualScreen.IntersectsWith(parked))return false;
+                if(!split)return GetAncestor(pane,2)==root;
+                var b=Bounds(pane);
+                return GetAncestor(pane,2)==pane && Marked(pane) && !IsIconic(pane) && !IsHungAppWindow(pane)
+                    && b.Width>=32 && b.Height>=32 && (long)b.Width*b.Height<=20000000 &&
+                    !SystemInformation.VirtualScreen.IntersectsWith(b) && parked.IntersectsWith(b);
             }
             void Check(Func<bool> stop)
             {
@@ -142,10 +241,15 @@ namespace WuwaChest
             List<Chest> Frame(bool print,Func<bool> stop,out uint hash)
             {
                 Check(stop);
-                using(Bitmap image=print ? WindowFrame.Print(root,parked.Size,stop) : WindowFrame.Read(root,parked.Size,stop))
+                var area=Bounds(capture);
+                if(area.Width<32 || area.Height<32 || (long)area.Width*area.Height>20000000)
+                    throw new InvalidOperationException("桌宠画面大小异常。");
+                using(Bitmap image=print ? WindowFrame.Print(capture,area.Size,stop) : WindowFrame.Read(capture,area.Size,stop))
                 {
                     Check(stop);
-                    var vision=new Vision(image,Point.Empty,true);
+                    if(Bounds(capture)!=area){hash=0;return null;}
+                    var origin=new Point(area.Left-parked.Left,area.Top-parked.Top);
+                    var vision=new Vision(image,origin,true);
                     hash=vision.Fingerprint;
                     var hits=vision.Find();
                     return hits.Count!=0 || vision.HasOwnBar() ? hits : null;
@@ -160,7 +264,9 @@ namespace WuwaChest
                 {
                     bool staticFrame=false;
                     foreach(bool print in new[]{true,false})
+                    foreach(IntPtr candidate in split ? new[]{root,pane} : new[]{root})
                     {
+                        capture=candidate;
                         var frames=new HashSet<uint>();
                         for(int i=0;i<8;i++)
                         {
@@ -170,7 +276,11 @@ namespace WuwaChest
                             try {seen=Frame(print,stop,out hash);}
                             catch(OperationCanceledException){throw;}
                             catch(Exception){Check(stop);break;}
-                            if(seen==null)continue;
+                            if(seen==null)
+                            {
+                                if(i>=2 && frames.Count==0)break;
+                                continue;
+                            }
                             if(!frames.Add(hash)){staticFrame=true;continue;}
                             if(frames.Count<3)continue;
                             usePrint=print; lastFrame=hash; unchanged.Restart();
@@ -198,8 +308,10 @@ namespace WuwaChest
                 if(stop() || !NoHeldKeys() || OtherFullScreen())return ClickResult.Busy;
                 uint before=lastFrame;
                 Thread.Sleep(170);
+                var currentPane=Bounds(pane);
                 var choices=Read(stop).FindAll(c=>c.Slot==hit.Slot);
                 if(choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
+                if(Bounds(pane)!=currentPane)return ClickResult.Covered;
                 if(lastFrame==before)return ClickResult.Busy;
                 Point p=choices[0].Center;
                 p.Offset(parked.Location);
@@ -210,6 +322,7 @@ namespace WuwaChest
                 var pos=new IntPtr((p.Y<<16)|p.X);
                 Check(stop);
                 if(!NoHeldKeys() || OtherFullScreen() || stop())return ClickResult.Busy;
+                if(Bounds(pane)!=currentPane || Pid(pane)!=pid)return ClickResult.Covered;
                 if(!PostMessage(pane,0x201,new IntPtr(1),pos))return ClickResult.Blocked;
                 return PostMessage(pane,0x202,IntPtr.Zero,pos) ? ClickResult.Sent : ClickResult.Uncertain;
             }
