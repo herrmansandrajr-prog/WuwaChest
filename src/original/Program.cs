@@ -74,7 +74,7 @@ namespace WuwaChest
             SuspendLayout();
             AutoScaleMode=AutoScaleMode.Dpi;
             AutoScaleDimensions=new SizeF(96,96);
-            Text="Wuwa Tappo  ·  自动领箱（游戏模式兼容版）"; Icon=ChestIcon();
+            Text="Wuwa Tappo  ·  自动领箱（奖励品质版）"; Icon=ChestIcon();
             StartPosition=FormStartPosition.CenterScreen; FormBorderStyle=FormBorderStyle.FixedSingle;
             BackColor=Color.White; ClientSize=new Size(804,426); MaximizeBox=false;
             Font=new Font("Microsoft YaHei UI",14,GraphicsUnit.Pixel);
@@ -351,7 +351,17 @@ namespace WuwaChest
             bool interrupted=false,switched=false;
             try
             {
-                report=await Task.Run(()=>watcher.Step(allow,()=>closing || ticket!=epoch,mode));
+                Func<bool> cancelled=()=>closing || ticket!=epoch;
+                report=await Task.Run(delegate {
+                    var result=watcher.Step(allow,cancelled,mode);
+                    if(mode!=null && result!=null && result.Probe!=null && !cancelled())
+                    {
+                        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                        mode.ObserveReward(result.Probe,cancelled);
+                        result.Delay=Math.Max(1,result.Delay-(int)elapsed.Elapsed.TotalSeconds);
+                    }
+                    return result;
+                });
             }
             catch(Exception ex)
             {
@@ -376,6 +386,7 @@ namespace WuwaChest
                 tray.Text="Wuwa Tappo · 等待桌宠画面";
                 Schedule(8);return;
             }
+            if(report.Probe!=null)stats.Observe(report.Probe);
             if(mode!=null && mode.HasBar && !report.Stop)rechecking=false;
             if(checkingBar && mode.HasBar && !report.Stop)
                 Record("已识别本人计数栏，静止时保持隐藏并继续检测。");

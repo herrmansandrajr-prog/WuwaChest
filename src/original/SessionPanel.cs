@@ -24,7 +24,8 @@ namespace WuwaChest
         sealed class Row
         {
             internal string Caption;
-            public override string ToString(){return Caption;}
+            internal Reward Item;
+            public override string ToString(){return Caption+"  "+RewardPalette.Name(Item.Grade);}
         }
         bool busy,paused,saveError;
         internal event Action NativeChanged;
@@ -56,13 +57,13 @@ namespace WuwaChest
             total=Line(meter,"—",12,25,288,45,32,Accent,true);
             keyNote=Line(meter,"按桌宠写入的本地计数统计",14,70,289,25,12,Dim);
             heading=Line(this,"新增奖励",22,187,145,25,14,Ink,true);
-            hint=Line(this,"悬停名称预览图片",167,187,165,25,12,Dim);
+            hint=Line(this,"悬停预览 · 右键改品质",149,187,183,25,12,Dim);
             hint.TextAlign=ContentAlignment.MiddleRight;
             list.SetBounds(22,219,310,143);list.DrawMode=DrawMode.OwnerDrawFixed;
             list.ItemHeight=35;list.IntegralHeight=false;
             list.Resize+=delegate{list.ItemHeight=Math.Max(24,list.ClientSize.Height*35/143);};list.BorderStyle=BorderStyle.None;
             list.BackColor=Color.White;list.ForeColor=Ink;
-            list.AccessibleName="隐藏期间新增奖励及发现时间";
+            list.AccessibleName="隐藏期间新增奖励、品质及发现时间";
             list.Font=new Font("Microsoft YaHei UI",13,GraphicsUnit.Pixel);
             list.DrawItem+=DrawRow;
             list.MouseMove+=delegate(object sender,MouseEventArgs args)
@@ -74,7 +75,20 @@ namespace WuwaChest
             list.MouseLeave+=delegate{HidePreview();};
             list.MouseWheel+=delegate{HidePreview();};
             list.SelectedIndexChanged+=delegate{if(list.Focused)Preview(list.SelectedIndex);};
-            list.KeyDown+=delegate(object sender,KeyEventArgs args){if(args.KeyCode==Keys.Escape)HidePreview();};
+            list.MouseUp+=delegate(object sender,MouseEventArgs args)
+            {
+                if(args.Button==MouseButtons.Right)ChooseGrade(list.IndexFromPoint(args.Location),args.Location);
+            };
+            list.KeyDown+=delegate(object sender,KeyEventArgs args)
+            {
+                if(args.KeyCode==Keys.Escape)HidePreview();
+                if(list.SelectedIndex>=0 && (args.KeyCode==Keys.Apps || (args.Shift && args.KeyCode==Keys.F10)))
+                {
+                    Rectangle row=list.GetItemRectangle(list.SelectedIndex);
+                    ChooseGrade(list.SelectedIndex,new Point(row.Left+12,row.Bottom));
+                    args.Handled=true;
+                }
+            };
             list.LostFocus+=delegate{HidePreview();};
             Controls.Add(list);
             empty=Line(this,"隐藏后，这里会列出背包新增物品",22,219,310,143,13,Dim);
@@ -196,6 +210,46 @@ namespace WuwaChest
                 ((Row)list.Items[i]).Caption=NameFor(session.Rewards[i].Id);
             list.Invalidate();
         }
+        internal void Observe(RewardProbe probe)
+        {
+            if(session==null)return;
+            session.Observe(probe);
+            RefreshSummary();
+        }
+        void ChooseGrade(int index,Point here)
+        {
+            if(session==null || index<0 || index>=session.Rewards.Count)return;
+            HidePreview();
+            var menu=GradeMenu(session,session.Rewards[index]);
+            menu.Closed+=delegate{menu.Dispose();};
+            menu.Show(list,here);
+        }
+        ContextMenuStrip GradeMenu(HiddenSession owner,Reward item)
+        {
+            var menu=new ContextMenuStrip();
+            foreach(Quality grade in new[]{Quality.Common,Quality.Uncommon,Quality.Rare,Quality.Epic,Quality.Unknown})
+            {
+                Quality choice=grade;
+                var option=new ToolStripMenuItem(RewardPalette.Description(choice));
+                option.Checked=choice==item.Grade;
+                option.BackColor=RewardPalette.Fill(choice);option.ForeColor=Ink;
+                option.Click+=delegate
+                {
+                    if(IsDisposed || session!=owner)return;
+                    item.Grade=choice;item.Edited=true;
+                    if(!owner.Active)saveError=!owner.Save(saveFile);
+                    RefreshSummary();
+                };
+                menu.Items.Add(option);
+            }
+            return menu;
+        }
+        void ColorPreview(Reward item)
+        {
+            caption.BackColor=RewardPalette.Fill(item.Grade);
+            caption.ForeColor=Ink;
+            caption.AccessibleDescription=RewardPalette.Description(item.Grade);
+        }
         internal void RefreshSummary()
         {
             var s=session;
@@ -221,15 +275,21 @@ namespace WuwaChest
             if(n>list.Items.Count)
             {
                 HidePreview();list.BeginUpdate();
-                for(int k=list.Items.Count;k<n;k++)list.Items.Add(new Row{Caption=NameFor(s.Rewards[k].Id)});
+                for(int k=list.Items.Count;k<n;k++)list.Items.Add(new Row{Caption=NameFor(s.Rewards[k].Id),Item=s.Rewards[k]});
                 list.EndUpdate();list.TopIndex=Math.Max(0,n-Math.Max(1,list.ClientSize.Height/list.ItemHeight));
                 if(catalog==null || catalog.Count==0)LoadLabels();
+            }
+            if(n>0)
+            {
+                list.Invalidate();
+                if(hover>=0 && hover<n)ColorPreview(s.Rewards[hover]);
             }
             foot.ForeColor=saveError || (!idle && (!s.BagOK || s.Gap))?Warn:Dim;
             foot.Text=saveError?"汇总无法写入本机，本次结果只保留在窗口内。":
                 !idle && !s.BagOK?(live?"背包读取中断，正在重试。":"背包最后一次读取失败，列表可能不完整。"):
                 !idle && s.Gap?"背包记录曾中断，只列出已确认的新增物品。":
-                live && s.Native?"桌宠自带隐藏时仅统计。重复掉落可能遗漏。":
+                live && s.Native?"桌宠自带隐藏时仅统计，无法读取开箱提示。\n可右键补标奖励品质。":
+                n>0?"色标沿用桌宠开箱文字颜色，灰色表示未知。\n时间为发现时间，重复掉落可能遗漏。":
                 "只统计背包新增标记，重复掉落可能遗漏。\n时间为助手发现物品的时间。";
         }
         int TimeWidth(){return Math.Max(74,list.ItemHeight*23/10);}
@@ -239,11 +299,17 @@ namespace WuwaChest
             Rectangle r=e.Bounds;
             bool selected=e.Index==hover || (list.Focused && list.SelectedIndex==e.Index);
             using(var bg=new SolidBrush(selected?Soft:Color.White))e.Graphics.FillRectangle(bg,r);
-            int right=TimeWidth(),pad=Math.Max(6,r.Height/3);
-            var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
-            TextRenderer.DrawText(e.Graphics,list.Items[e.Index].ToString(),list.Font,
-                new Rectangle(r.Left+pad,r.Top,r.Width-right-pad,r.Height),Accent,flags);
-            TextRenderer.DrawText(e.Graphics,session.Rewards[e.Index].Time.ToString("HH:mm:ss"),hint.Font,
+            var item=session.Rewards[e.Index];
+            int right=TimeWidth(),pad=Math.Max(5,r.Height/5);
+            var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|
+                TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+            Rectangle badge=new Rectangle(r.Left+pad,r.Top+pad,r.Height*5/4,r.Height-2*pad);
+            using(var fill=new SolidBrush(RewardPalette.Fill(item.Grade)))e.Graphics.FillRectangle(fill,badge);
+            TextRenderer.DrawText(e.Graphics,RewardPalette.Name(item.Grade),state.Font,badge,Ink,flags|TextFormatFlags.HorizontalCenter);
+            int name=badge.Right+pad;
+            TextRenderer.DrawText(e.Graphics,((Row)list.Items[e.Index]).Caption,list.Font,
+                new Rectangle(name,r.Top,Math.Max(0,r.Right-right-name),r.Height),selected?Accent:Ink,flags);
+            TextRenderer.DrawText(e.Graphics,item.Time.ToString("HH:mm:ss"),hint.Font,
                 new Rectangle(r.Right-right,r.Top,right-pad,r.Height),Dim,flags|TextFormatFlags.Right);
         }
         void DropPicture()
@@ -262,6 +328,7 @@ namespace WuwaChest
             if(row==hover || session==null || row<0 || row>=session.Rewards.Count)return;
             hover=row;int token=++previewId;
             int id=session.Rewards[row].Id;
+            ColorPreview(session.Rewards[row]);
             list.Invalidate();DropPicture();
             caption.Text=NameFor(id);
             missing.Text="正在读取图片…";missing.Visible=true;

@@ -120,6 +120,10 @@ namespace WuwaChest
     // 只提取桌宠来源的背包新增标记，按数据库序号合并已归档的表和活动日志。
     internal sealed class BagHistory : SortedDictionary<long,int[]>
     {
+        internal long Latest
+        {
+            get {long seq=-1;foreach(long key in Keys)seq=key;return seq;}
+        }
         static readonly byte[] Target=Encoding.ASCII.GetBytes("_http://tauri.localhost\0\u0001bag_new_asset_ids");
         static bool Match(byte[] buf,int at,int n)
         {

@@ -55,6 +55,9 @@ namespace WuwaChest
     {
         internal int Id;
         internal DateTime Time;
+        internal long Sequence;
+        internal Quality Grade;
+        internal bool Edited;
     }
 
     internal sealed class HiddenSession
@@ -65,8 +68,33 @@ namespace WuwaChest
         internal readonly List<Reward> Rewards=new List<Reward>();
         long? lastKey;
         bool hasBag,first=true;
-        long lastSeq=-1;
+        long lastSeq=-1,baselineSeq=-1;
         int[] previous=new int[0];
+        RewardProbe pending;
+
+        // 取色和背包轮询在不同时间完成。等同一段写入全部处理后，只有唯一的新增项能配色。
+        internal void Observe(RewardProbe probe)
+        {
+            if(!Active || Native || !hasBag || probe==null || probe.Grade==Quality.Unknown ||
+                probe.Before<baselineSeq || probe.After<=probe.Before)return;
+            pending=probe;
+            MatchReward();
+        }
+        void MatchReward()
+        {
+            if(pending==null || lastSeq<pending.After)return;
+            var probe=pending;pending=null;
+            Reward match=null;
+            for(int i=Rewards.Count-1;i>=0;i--)
+            {
+                Reward item=Rewards[i];
+                if(item.Sequence<=probe.Before)break;
+                if(item.Sequence>probe.After)continue;
+                if(match!=null)return;
+                match=item;
+            }
+            if(match!=null && !match.Edited)match.Grade=probe.Grade;
+        }
 
         internal static HiddenSession Begin(bool native,LocalSample sample)
         {
@@ -102,13 +130,12 @@ namespace WuwaChest
             if(BagOK)
             {
                 // 首次可读的最终快照只用作基线。之后逐个处理写入，中间曾新增又已读的也能保留。
-                long newest=-1;
-                foreach(long seq in sample.Bag.Keys)newest=seq;
+                long newest=sample.Bag.Latest;
                 if(!hasBag || newest<lastSeq)
                 {
-                    Gap=!first;
+                    Gap=!first;pending=null;
                     previous=newest<0?new int[0]:sample.Bag[newest];
-                    lastSeq=newest;
+                    baselineSeq=lastSeq=newest;
                     hasBag=true;
                 }
                 else
@@ -126,13 +153,14 @@ namespace WuwaChest
                         {
                             int n;
                             if(old.TryGetValue(id,out n) && n>0)old[id]=n-1;
-                            else Rewards.Add(new Reward{Id=id,Time=DateTime.Now});
+                            else Rewards.Add(new Reward{Id=id,Time=DateTime.Now,Sequence=pair.Key});
                         }
                         lastSeq=pair.Key;
                         previous=pair.Value;
                     }
                 }
             }
+            MatchReward();
             first=false;
         }
 
@@ -141,7 +169,7 @@ namespace WuwaChest
         {
             get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WuwaChest","last-session.bin");}
         }
-        const int Version=0x31534357;
+        const int Legacy=0x31534357,Version=0x32534357;
         internal bool Save(string file)
         {
             string tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -154,7 +182,7 @@ namespace WuwaChest
                     w.Write(Version);w.Write(Start.Ticks);w.Write(End.Ticks);w.Write(Native);
                     w.Write(Increase??-1);w.Write(Partial);w.Write(Reset);w.Write(Gap);w.Write(KeyOK);w.Write(BagOK);
                     w.Write(Rewards.Count);
-                    foreach(var reward in Rewards){w.Write(reward.Id);w.Write(reward.Time.Ticks);}
+                    foreach(var reward in Rewards){w.Write(reward.Id);w.Write(reward.Time.Ticks);w.Write((byte)reward.Grade);}
                 }
                 if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
                 return true;
@@ -168,19 +196,27 @@ namespace WuwaChest
             {
                 using(var reader=new BinaryReader(PetFiles.Open(file)))
                 {
-                    if(reader.ReadInt32()!=Version)return null;
+                    int version=reader.ReadInt32();
+                    if(version!=Legacy && version!=Version)return null;
                     var s=new HiddenSession();
                     s.Start=new DateTime(reader.ReadInt64());s.End=new DateTime(reader.ReadInt64());s.Native=reader.ReadBoolean();
                     long total=reader.ReadInt64();
                     if(total>=0)s.Increase=total;
                     s.Partial=reader.ReadBoolean();s.Reset=reader.ReadBoolean();s.Gap=reader.ReadBoolean();s.KeyOK=reader.ReadBoolean();s.BagOK=reader.ReadBoolean();
                     int n=reader.ReadInt32();
-                    if(n<0 || n>50000 || reader.BaseStream.Length-reader.BaseStream.Position!=12L*n)return null;
+                    if(n<0 || n>50000 || reader.BaseStream.Length-reader.BaseStream.Position!=(version==Legacy?12L:13L)*n)return null;
                     for(int i=0;i<n;i++)
                     {
                         int id=reader.ReadInt32();
                         if(id<=0)return null;
-                        s.Rewards.Add(new Reward{Id=id,Time=new DateTime(reader.ReadInt64())});
+                        var reward=new Reward{Id=id,Time=new DateTime(reader.ReadInt64())};
+                        if(version==Version)
+                        {
+                            byte grade=reader.ReadByte();
+                            if(grade>(byte)Quality.Epic)return null;
+                            reward.Grade=(Quality)grade;
+                        }
+                        s.Rewards.Add(reward);
                     }
                     return s;
                 }

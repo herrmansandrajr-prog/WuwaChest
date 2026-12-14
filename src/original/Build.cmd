@@ -15,7 +15,7 @@ set "META=%SystemRoot%\System32\WinMetadata"
  /reference:"%META%\Windows.Foundation.winmd" /reference:"%META%\Windows.Graphics.winmd" ^
  /reference:"%META%\Windows.Storage.winmd" /reference:"%META%\Windows.System.winmd" ^
  Program.cs ChestVision.cs TappoWindow.cs Watcher.cs StartupShortcut.cs VisualMode.cs WindowFrame.cs ^
- PetData.cs RewardCatalog.cs HiddenSession.cs SessionPanel.cs
+ PetData.cs RewardCatalog.cs HiddenSession.cs SessionPanel.cs RewardQuality.cs
 if errorlevel 1 (
  echo Build failed. Close WuwaChest before rebuilding.
  popd
