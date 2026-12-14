@@ -394,7 +394,7 @@ namespace WuwaChest
                 if(!Valid())throw new InvalidOperationException("桌宠已移动、隐藏或退出，已停止后台检测。");
             }
 
-            List<Chest> Frame(Source source,Func<bool> stop,out uint hash,RewardProbe probe=null)
+            List<Chest> Frame(Source source,Func<bool> stop,out uint hash)
             {
                 Check(stop);
                 IntPtr capture=source.Window;
@@ -412,11 +412,6 @@ namespace WuwaChest
                     var vision=new Vision(image,origin,true,sample);
                     hash=vision.Fingerprint;
                     var hits=vision.Find();
-                    if(probe!=null && hits.Count>0)
-                    {
-                        try {probe.Prepare(image,origin,BagHistory.Read());}
-                        catch(Exception) { } // 背包不可读时照常检查宝箱，只跳过取色。
-                    }
                     return hits.Count!=0 || vision.HasOwnBar() ? hits : null;
                 }
             }
@@ -474,18 +469,18 @@ namespace WuwaChest
                 return new List<Chest>();
             }
 
-            internal List<Chest> Read(Func<bool> stop,RewardProbe probe=null)
+            internal List<Chest> Read(Func<bool> stop)
             {
                 if(live==null)return Probe(stop);
                 uint hash;
                 List<Chest> current=null;
                 try
                 {
-                    current=Frame(live,stop,out hash,probe);
+                    current=Frame(live,stop,out hash);
                     if(current==null)
                     {
                         Thread.Sleep(200);
-                        current=Frame(live,stop,out hash,probe);
+                        current=Frame(live,stop,out hash);
                     }
                 }
                 catch(OperationCanceledException){throw;}
@@ -509,47 +504,14 @@ namespace WuwaChest
                 return current;
             }
 
-            // 复用点击前验证过的画面来源，在下一次检测前短暂观察开箱提示。
-            // 不更新宝箱识别状态。窗口、全屏或取消状态有变时放弃取色。
-            internal void ObserveReward(RewardProbe probe,Func<bool> stop)
-            {
-                if(probe==null || !probe.Ready || live==null)return;
-                var source=live;
-                var clock=Stopwatch.StartNew();
-                try
-                {
-                    var area=Bounds(source.Window);
-                    if(!probe.SameArea(new Rectangle(Difference(area,parked),area.Size)))return;
-                    for(int i=0;i<12 && clock.ElapsedMilliseconds<4200;i++)
-                    {
-                        Thread.Sleep(i==0?650:260);
-                        Check(stop);
-                        if(live!=source || Bounds(source.Window)!=area)return;
-                        if(probe.Grade==Quality.Unknown || clock.ElapsedMilliseconds<1650)
-                        {
-                            using(var frame=source.Print ? WindowFrame.Print(source.Window,area.Size,stop)
-                                                        : WindowFrame.Read(source.Window,area.Size,stop))
-                            {
-                                Check(stop);
-                                if(Bounds(source.Window)!=area || frame.Size!=area.Size)return;
-                                probe.Observe(frame);
-                            }
-                        }
-                        if(probe.Grade!=Quality.Unknown && clock.ElapsedMilliseconds>=1500 &&
-                            probe.Complete(BagHistory.Read()))return;
-                    }
-                }
-                catch(Exception) { } // 取色失败不能改变冷却、触发重试或取消隐藏。
-            }
-
-            internal ClickResult Click(Chest hit,Func<bool> stop,RewardProbe probe=null)
+            internal ClickResult Click(Chest hit,Func<bool> stop)
             {
                 if(!Verified || stop() || !NoHeldKeys() || OtherFullScreen())return ClickResult.Busy;
                 var source=live;
                 bool changed=advanced;
                 Thread.Sleep(170);
                 var currentPane=Bounds(pane);
-                var choices=Read(stop,probe).FindAll(c=>c.Slot==hit.Slot);
+                var choices=Read(stop).FindAll(c=>c.Slot==hit.Slot);
                 if(live!=source || choices.Count!=1 || !choices[0].Same(hit))return ClickResult.Covered;
                 if(Bounds(pane)!=currentPane)return ClickResult.Covered;
                 // 新出现的宝箱可能只刷新一帧。已存在的图标仍须通过动态画面复核。

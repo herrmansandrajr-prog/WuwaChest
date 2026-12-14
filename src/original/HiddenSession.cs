@@ -55,9 +55,8 @@ namespace WuwaChest
     {
         internal int Id;
         internal DateTime Time;
-        internal long Sequence;
-        internal Quality Grade;
-        internal bool Edited;
+        // 新增、原生隐藏、同批多件及旧汇总共用同一份图鉴，不依赖动画或本机缩略图。
+        internal Quality Grade {get{return RewardQuality.Lookup(Id);}}
     }
 
     internal sealed class HiddenSession
@@ -68,33 +67,8 @@ namespace WuwaChest
         internal readonly List<Reward> Rewards=new List<Reward>();
         long? lastKey;
         bool hasBag,first=true;
-        long lastSeq=-1,baselineSeq=-1;
+        long lastSeq=-1;
         int[] previous=new int[0];
-        RewardProbe pending;
-
-        // 取色和背包轮询在不同时间完成。等同一段写入全部处理后，只有唯一的新增项能配色。
-        internal void Observe(RewardProbe probe)
-        {
-            if(!Active || Native || !hasBag || probe==null || probe.Grade==Quality.Unknown ||
-                probe.Before<baselineSeq || probe.After<=probe.Before)return;
-            pending=probe;
-            MatchReward();
-        }
-        void MatchReward()
-        {
-            if(pending==null || lastSeq<pending.After)return;
-            var probe=pending;pending=null;
-            Reward match=null;
-            for(int i=Rewards.Count-1;i>=0;i--)
-            {
-                Reward item=Rewards[i];
-                if(item.Sequence<=probe.Before)break;
-                if(item.Sequence>probe.After)continue;
-                if(match!=null)return;
-                match=item;
-            }
-            if(match!=null && !match.Edited)match.Grade=probe.Grade;
-        }
 
         internal static HiddenSession Begin(bool native,LocalSample sample)
         {
@@ -130,12 +104,13 @@ namespace WuwaChest
             if(BagOK)
             {
                 // 首次可读的最终快照只用作基线。之后逐个处理写入，中间曾新增又已读的也能保留。
-                long newest=sample.Bag.Latest;
+                long newest=-1;
+                foreach(long seq in sample.Bag.Keys)newest=seq;
                 if(!hasBag || newest<lastSeq)
                 {
-                    Gap=!first;pending=null;
+                    Gap=!first;
                     previous=newest<0?new int[0]:sample.Bag[newest];
-                    baselineSeq=lastSeq=newest;
+                    lastSeq=newest;
                     hasBag=true;
                 }
                 else
@@ -153,14 +128,13 @@ namespace WuwaChest
                         {
                             int n;
                             if(old.TryGetValue(id,out n) && n>0)old[id]=n-1;
-                            else Rewards.Add(new Reward{Id=id,Time=DateTime.Now,Sequence=pair.Key});
+                            else Rewards.Add(new Reward{Id=id,Time=DateTime.Now});
                         }
                         lastSeq=pair.Key;
                         previous=pair.Value;
                     }
                 }
             }
-            MatchReward();
             first=false;
         }
 
@@ -212,9 +186,8 @@ namespace WuwaChest
                         var reward=new Reward{Id=id,Time=new DateTime(reader.ReadInt64())};
                         if(version==Version)
                         {
-                            byte grade=reader.ReadByte();
-                            if(grade>(byte)Quality.Epic)return null;
-                            reward.Grade=(Quality)grade;
+                            // 兼容上一版的品质字节。保留文件格式，展示时按编号重新查表。
+                            if(reader.ReadByte()>(byte)Quality.Epic)return null;
                         }
                         s.Rewards.Add(reward);
                     }

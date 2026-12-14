@@ -85,7 +85,7 @@ namespace WuwaChest
         internal string Name(int id)
         {
             Asset a;
-            if(!assets.TryGetValue(id,out a))return "物品  #"+id;
+            if(!assets.TryGetValue(RewardQuality.OriginalId(id),out a))return "物品  #"+id;
             string path=a.Original??a.Preview;
             string kind=path.StartsWith("emote")?"表情":path.StartsWith("character")?"角色外观":"配饰";
             string role;
@@ -134,7 +134,7 @@ namespace WuwaChest
         internal Bitmap Picture(int id)
         {
             Asset a;
-            if(!assets.TryGetValue(id,out a))return null;
+            if(!assets.TryGetValue(RewardQuality.OriginalId(id),out a))return null;
             try
             {
                 string dir=Path.Combine(PetFiles.Profile,@"Cache\Cache_Data");

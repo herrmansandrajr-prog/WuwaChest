@@ -48,7 +48,6 @@ namespace WuwaChest
     {
         internal string Title, Description, Log;
         internal int Delay;
-        internal RewardProbe Probe;
         internal bool Stop;
         internal Report(string title, string desc, int delay, string log=null, bool stop=false)
         { Title=title; Description=desc; Delay=delay; Log=log; Stop=stop; }
@@ -113,8 +112,7 @@ namespace WuwaChest
                 bool physical=s.NeedPointer;
                 if(physical && !pointer) {needMouse=true;continue;}
                 if(cancelled()) return null;
-                var probe=hidden==null?null:new RewardProbe(hit);
-                ClickResult result=hidden==null ? TappoWindow.Click(hit,physical,cancelled) : hidden.Click(hit,cancelled,probe);
+                ClickResult result=hidden==null ? TappoWindow.Click(hit,physical,cancelled) : hidden.Click(hit,cancelled);
                 if(hidden!=null && (result==ClickResult.Unavailable || result==ClickResult.Blocked))
                     return new Report("后台点击不可用","无法向桌宠输入窗格发送点击，助手已暂停。",0,"隐藏模式未使用鼠标补点。",true);
                 if(result==ClickResult.Unavailable && pointer && !cancelled())
@@ -139,7 +137,7 @@ namespace WuwaChest
                 // 隐藏期间发出的点击，即使随后切回普通模式，也禁止鼠标补点。
                 s.Sent(clock.Elapsed.TotalSeconds,physical || hidden!=null);
                 return new Report("正在检查按钮变化","已发出一次点击，等待桌宠界面更新。",7,
-                    Where(i)+(physical ? "已在空闲时点击。" : "已发送后台点击。")){Probe=probe};
+                    Where(i)+(physical ? "已在空闲时点击。" : "已发送后台点击。"));
             }
             if(waiting) return new Report("正在检查按钮变化",hidden==null && pointer ?
                 "等待桌宠更新。后台点击未生效时，最多补试一次空闲点击。" :
